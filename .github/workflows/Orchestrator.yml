@@ -41,7 +41,8 @@ jobs:
   build-windows:
     name: Windows (x86-64)
     needs: [lint, commit-message]
-    if: ${{ !failure() && !cancelled() }}
+    # Apex's fork ships the Linux build only.
+    if: ${{ false }}
     uses: ./.github/workflows/Windows_x86.yml
 
   build-linux:
@@ -84,10 +85,10 @@ jobs:
     needs: [build-windows, build-linux]
     if: |-
       always() &&
-      github.repository == 'xenia-canary/xenia-canary' &&
+      github.repository == 'ranson21/xenia-canary' &&
       github.event_name == 'push' &&
-      github.ref == 'refs/heads/canary_experimental' &&
-      (needs.build-windows.result == 'success' && needs.build-linux.result == 'success')
+      github.ref == 'refs/heads/apex' &&
+      needs.build-linux.result == 'success'
     uses: ./.github/workflows/Create_release.yml
     permissions:
       contents: write
