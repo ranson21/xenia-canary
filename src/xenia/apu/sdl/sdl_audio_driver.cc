@@ -24,6 +24,23 @@ namespace xe {
 namespace apu {
 namespace sdl {
 
+// The audio system submits a frame every 16000/3 us of the host's clock, and
+// the device plays them by its own. With the device the slower of the two by
+// a few parts in ten thousand, the queue grows until it is full, 64 frames
+// later: a third of a second of sound behind the picture, within minutes of
+// starting, that never comes back. So the stream's rate follows the queue.
+//
+// The queue length SDL should find when it asks for more. A device that asks
+// for 1024 samples takes four frames at once, so less than this underruns.
+constexpr float kQueuedFramesTarget = 6.0f;
+// How much of each new reading goes into the average. Readings come every
+// 5 to 20 ms and swing by a device period, so this settles over seconds.
+constexpr float kQueuedFramesSmoothing = 0.02f;
+// The change of rate for each frame the average is off its target, and the
+// most it may be changed: half a percent, which is 9 cents of pitch.
+constexpr float kRatePerQueuedFrame = 0.0005f;
+constexpr float kRateChangeMax = 0.005f;
+
 SDLAudioDriver::SDLAudioDriver(xe::threading::Semaphore* semaphore,
                                uint32_t frequency, uint32_t channels,
                                bool need_format_conversion)
@@ -169,6 +186,22 @@ void SDLCALL SDLAudioDriver::SDLCallback(void* userdata,
   float* const output = driver->output_frame_.data();
   const int output_size = static_cast<int>(
       sizeof(float) * driver->channel_samples_ * driver->sdl_stream_channels_);
+
+  // Play a little faster with more than the target waiting, slower with
+  // less, so the queue neither fills nor runs dry.
+  size_t queued_frames;
+  {
+    std::unique_lock<std::mutex> guard(driver->frames_mutex_);
+    queued_frames = driver->frames_queued_.size();
+  }
+  driver->queued_frames_average_ +=
+      (static_cast<float>(queued_frames) - driver->queued_frames_average_) *
+      kQueuedFramesSmoothing;
+  const float rate_change =
+      std::clamp((driver->queued_frames_average_ - kQueuedFramesTarget) *
+                     kRatePerQueuedFrame,
+                 -kRateChangeMax, kRateChangeMax);
+  SDL_SetAudioStreamFrequencyRatio(stream, 1.0f + rate_change);
 
   // SDL asks for a number of bytes, not whole frames: give it frames until it
   // has at least that much.

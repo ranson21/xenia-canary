@@ -62,6 +62,12 @@ class SDLAudioDriver : public AudioDriver {
   std::mutex frames_mutex_ = {};
   // Only used by the callback, which SDL doesn't run concurrently.
   std::array<float, kFrameSamplesMax> output_frame_ = {};
+  // How many frames are usually waiting when SDL asks for more, smoothed.
+  // The frames arrive at the pace of the host's clock and leave at the pace of
+  // the sound device's, which never quite agree, so the stream is played a
+  // little faster or slower to keep this near kQueuedFramesTarget. Only used
+  // by the callback.
+  float queued_frames_average_ = 0.0f;
 };
 
 }  // namespace sdl
