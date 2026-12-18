@@ -18,6 +18,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <semaphore.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <sys/resource.h>
 #include <sys/syscall.h>
@@ -1401,6 +1402,15 @@ class PosixCondition<Thread> final : public PosixConditionBase {
 
     OnExit();
 
+    // pthread_exit unwinds the stack, and the unwind doesn't get through a
+    // guest thread's: the first guest thread to exit took the whole process
+    // down with "terminate called without an active exception" (Portal 2,
+    // two seconds in). Go back to the start routine instead and let it
+    // return, which ends a thread just as well.
+    if (exit_jump_) {
+      longjmp(*exit_jump_, 1);
+    }
+
     pthread_exit(reinterpret_cast<void*>(
         static_cast<intptr_t>(pending_exit_code_.load())));
   }
@@ -1571,6 +1581,9 @@ class PosixCondition<Thread> final : public PosixConditionBase {
   std::mutex wait_mutex_;
   PosixConditionBase* waiting_on_ = nullptr;
   std::atomic<bool> exiting_{false};
+  // Where ExitCurrentThread returns to in a thread ThreadStartRoutine
+  // started. Only touched by the thread itself.
+  jmp_buf* exit_jump_ = nullptr;
   // Waits and sleeps the thread is in, see TerminableBlockingScope.
   std::atomic<uint32_t> blocking_depth_{0};
   // Whether the thread is stopped in ParkSuspended, and can exit there.
@@ -1932,6 +1945,16 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
     thread->handle_.state_signal_.notify_all();
   }
 
+  // Exit and Terminate on this thread come back here, see ExitCurrentThread.
+  // Nothing below is changed after setjmp and read after it returns again.
+  jmp_buf exit_jump;
+  if (setjmp(exit_jump) != 0) {
+    thread->handle_.exit_jump_ = nullptr;
+    return reinterpret_cast<void*>(
+        static_cast<intptr_t>(thread->handle_.pending_exit_code_.load()));
+  }
+  thread->handle_.exit_jump_ = &exit_jump;
+
   if (create_suspended) {
     // Wait on the semaphore Resume posts when the suspend count reaches zero.
     // Nothing has run yet, so it can exit from here.
@@ -1943,6 +1966,7 @@ void* PosixCondition<Thread>::ThreadStartRoutine(void* parameter) {
 
   start_routine();
 
+  thread->handle_.exit_jump_ = nullptr;
   return nullptr;
 }
 
